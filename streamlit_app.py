@@ -1,5 +1,5 @@
 """AI Resume Shortlisting demo (Dubai real estate). Streamlit version for Google Colab."""
-import os, re, tempfile, json, sqlite3, smtplib, datetime as dt
+import os, re, tempfile, json, sqlite3, smtplib, time, datetime as dt
 from email.message import EmailMessage
 
 import streamlit as st
@@ -38,21 +38,33 @@ def q(sql, args=()):
     return rows
 
 # ---------- AI ----------
+AI_ERROR = ""
+
 def gemini_json(prompt):
     """Returns parsed JSON from Gemini, or None if there is no key or the call fails."""
+    global AI_ERROR
     if not GEMINI_KEY:
+        AI_ERROR = "GEMINI_API_KEY is not set in Secrets."
         return None
     try:
-        r = requests.post(
+        for attempt in range(2):
+          r = requests.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
             headers={"x-goog-api-key": GEMINI_KEY},
             json={"contents": [{"parts": [{"text": prompt}]}],
                   "generationConfig": {"responseMimeType": "application/json"}},
             timeout=60)
-        r.raise_for_status()
+          if r.status_code not in (500, 503) or attempt:
+              break
+          time.sleep(3)
+        if not r.ok:
+            AI_ERROR = f"Gemini error {r.status_code} (model {GEMINI_MODEL}): {r.text[:300]}"
+            print(AI_ERROR)
+            return None
         return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
     except Exception as e:
-        print("Gemini call failed:", type(e).__name__, e)
+        AI_ERROR = f"{type(e).__name__}: {e}"[:300]
+        print("Gemini call failed:", AI_ERROR)
         return None
 
 def make_profile(text):
@@ -240,7 +252,7 @@ def show_summary(cid, key):
         if isinstance(result, dict):
             saved[k] = result
         else:
-            st.warning("AI summary unavailable. Check GEMINI_API_KEY, or wait a minute and retry.")
+            st.warning("AI summary unavailable. " + AI_ERROR)
     d = saved.get(k)
     if d:
         st.info(d.get("summary", ""))
@@ -270,9 +282,10 @@ with st.sidebar:
 if "flash" in st.session_state:
     st.success(st.session_state.pop("flash").replace("\n", "  \n"))
 
-t1, t2, t3, t4, t5 = st.tabs(["📄 Add resumes", "🔍 Search", "📝 Candidates & notes", "📅 Meeting", "🔔 Notifications"])
+PAGES = ["📄 Add resumes", "🔍 Search", "📝 Candidates & notes", "📅 Meeting", "🔔 Notifications"]
+page = st.radio("Section", PAGES, horizontal=True, key="page", label_visibility="collapsed")
 
-with t1:
+if page == PAGES[0]:
     files = st.file_uploader("Drop resumes here (PDF, Word or text)", type=["pdf", "docx", "txt"],
                              accept_multiple_files=True)
     rdate = st.date_input("Resume date")
@@ -290,7 +303,7 @@ with t1:
                 st.session_state.flash = upload(paths, str(rdate))
             st.rerun()
 
-with t2:
+if page == PAGES[1]:
     query = st.text_input("Who do you need?", placeholder="Off-plan sales agent who speaks Russian")
     if st.button("Search", type="primary"):
         with st.spinner("AI is searching..."):
@@ -315,7 +328,7 @@ with t2:
                 st.rerun()
             st.warning("Tick at least one candidate.")
 
-with t3:
+if page == PAGES[2]:
     names = {i: n for n, i in choices()}
     if not names:
         st.info("No candidates yet. Add resumes or load the samples from the sidebar.")
@@ -331,7 +344,7 @@ with t3:
                 st.rerun()
         st.markdown(history(cid))
 
-with t4:
+if page == PAGES[3]:
     names = {i: n for n, i in choices("status!='New'")}
     if not names:
         st.info("Shortlist a candidate first.")
@@ -345,5 +358,5 @@ with t4:
             st.session_state.flash = schedule(cid2, f"{day} {hour:%H:%M}", place)
             st.rerun()
 
-with t5:
+if page == PAGES[4]:
     st.markdown(dashboard())
