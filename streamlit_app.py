@@ -40,9 +40,36 @@ def q(sql, args=()):
 # ---------- AI ----------
 AI_ERROR = ""
 
+HF_TOKEN = os.getenv("HF_TOKEN", "")
+HF_MODEL = os.getenv("HF_MODEL", "openai/gpt-oss-20b")
+
+def hf_json(prompt):
+    """Same job as Gemini, using an open model hosted through Hugging Face."""
+    global AI_ERROR
+    try:
+        r = requests.post("https://router.huggingface.co/v1/chat/completions",
+            headers={"Authorization": f"Bearer {HF_TOKEN}"},
+            json={"model": HF_MODEL, "temperature": 0.2, "max_tokens": 3000, "messages": [
+                {"role": "system", "content": "Reply with valid JSON only."},
+                {"role": "user", "content": prompt}]},
+            timeout=90)
+        if not r.ok:
+            AI_ERROR = f"Hugging Face error {r.status_code} (model {HF_MODEL}): {r.text[:300]}"
+            print(AI_ERROR)
+            return None
+        text = r.json()["choices"][0]["message"]["content"]
+        found = re.search(r"[\[{].*[\]}]", text, re.S)  # drop any text around the JSON
+        return json.loads(found.group(0))
+    except Exception as e:
+        AI_ERROR = f"{type(e).__name__}: {e}"[:300]
+        print("Hugging Face call failed:", AI_ERROR)
+        return None
+
 def gemini_json(prompt):
     """Returns parsed JSON from Gemini, or None if there is no key or the call fails."""
     global AI_ERROR
+    if HF_TOKEN:
+        return hf_json(prompt)
     if not GEMINI_KEY:
         AI_ERROR = "GEMINI_API_KEY is not set in Secrets."
         return None
@@ -271,7 +298,7 @@ for column, title, value in zip(st.columns(4), ["Candidates", "Shortlisted", "Me
 
 with st.sidebar:
     st.header("System status")
-    st.write("AI key:", "✅ added" if GEMINI_KEY else "❌ missing")
+    st.write("AI:", f"Hugging Face ({HF_MODEL})" if HF_TOKEN else "Gemini" if GEMINI_KEY else "❌ no key")
     st.write("Email:", "✅ configured" if SMTP_USER and SMTP_PASS else "⚠️ simulated only")
     if st.button("Send test email to manager"):
         st.write(send(MANAGER_EMAIL, "Test email", "Email from the recruitment demo is working."))
