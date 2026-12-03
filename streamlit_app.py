@@ -189,13 +189,32 @@ def search(query):
         mode = "Basic ranking"
     return mode, rows
 
+def summary_text(cid):
+    """AI summary as email text. Reuses the one shown on screen, else generates it."""
+    saved = st.session_state.setdefault("summaries", {})
+    k = (cid, memory(cid))
+    d = saved.get(k) or ai_summary(cid)
+    if not isinstance(d, dict):
+        return f"{label(cid)}\nAI summary unavailable.\nCall notes:\n{history(cid)}"
+    saved[k] = d
+    lines = [label(cid), str(d.get("summary", "")),
+             f"Overall (AI opinion): {d.get('overall', '-')} - {d.get('overall_reason', '')}"]
+    for title, field in [("Capabilities", "capabilities"), ("Strengths", "strengths"), ("To check", "gaps_to_check")]:
+        lines.append(f"{title}: " + "; ".join(map(str, d.get(field) or ["-"])))
+    lines += ["Call notes (as recorded):", history(cid)]
+    return "\n".join(lines)
+
+AI_NOTE = "AI-generated from the resume and call notes. Please verify before deciding."
+
 def shortlist(ids, query):
     if not ids:
         return "Tick at least one candidate."
     for i in ids:
         q("UPDATE candidates SET status='Shortlisted' WHERE id=?", (i,))
     names = "\n".join("- " + label(i) for i in ids)
-    return send(MANAGER_EMAIL, "Candidates shortlisted", f"Search: {query}\n\n{names}")
+    body = (f"Search: {query}\n\n{names}\n\n{AI_NOTE}\n\n" +
+            "\n\n".join(summary_text(i) for i in ids))
+    return "\n".join(send(r, "Candidates shortlisted", body) for r in [MANAGER_EMAIL, ADMIN_EMAIL])
 
 def history(cid):
     if not cid:
@@ -220,8 +239,10 @@ def schedule(cid, when, place):
     name, email = q("SELECT name, email FROM candidates WHERE id=?", (cid,))[0]
     q("UPDATE candidates SET status='Meeting scheduled' WHERE id=?", (cid,))
     body = f"Interview with {name}\nWhen: {when} (Dubai time)\nWhere: {place}"
-    return "\n".join(send(r, f"Interview: {name}", body)
-                     for r in [email, MANAGER_EMAIL, ADMIN_EMAIL] if r)
+    internal = f"{body}\n\n{AI_NOTE}\n\n{summary_text(cid)}"  # never sent to the candidate
+    out = [send(email, f"Interview: {name}", body)] if email else []
+    out += [send(r, f"Interview: {name}", internal) for r in [MANAGER_EMAIL, ADMIN_EMAIL]]
+    return "\n".join(out)
 
 def dashboard():
     counts = " | ".join(f"{s}: {n}" for s, n in q("SELECT status, COUNT(*) FROM candidates GROUP BY status"))
@@ -325,7 +346,7 @@ if page == PAGES[1]:
                 if right.checkbox("Select", key=f"sel{cid}"):
                     picks.append(cid)
                 show_summary(cid, f"s{cid}")
-        if rows and st.button("Shortlist and notify manager", type="primary"):
+        if rows and st.button("Shortlist and notify manager and admin", type="primary"):
             if picks:
                 st.session_state.flash = shortlist(picks, asked)
                 st.rerun()
