@@ -206,6 +206,19 @@ def summary_text(cid):
 
 AI_NOTE = "AI-generated from the resume and call notes. Please verify before deciding."
 
+def notify_n8n(event, cid, **extra):
+    """Sends an event to an n8n workflow. Does nothing if no webhook is configured."""
+    url = os.getenv("N8N_WEBHOOK_URL", "").strip()
+    if not url:
+        return "n8n: not configured"
+    name, email = q("SELECT name, email FROM candidates WHERE id=?", (cid,))[0]
+    try:
+        r = requests.post(url, json={"event": event, "name": name, "email": email, **extra},
+                          headers={"X-Demo-Secret": os.getenv("N8N_SECRET", "")}, timeout=15)
+        return f"n8n {event}: " + ("sent" if r.ok else f"failed ({r.status_code})")
+    except Exception as e:
+        return f"n8n {event}: failed ({type(e).__name__})"
+
 def shortlist(ids, query):
     if not ids:
         return "Tick at least one candidate."
@@ -214,7 +227,9 @@ def shortlist(ids, query):
     names = "\n".join("- " + label(i) for i in ids)
     body = (f"Search: {query}\n\n{names}\n\n{AI_NOTE}\n\n" +
             "\n\n".join(summary_text(i) for i in ids))
-    return "\n".join(send(r, "Candidates shortlisted", body) for r in [MANAGER_EMAIL, ADMIN_EMAIL])
+    out = [send(r, "Candidates shortlisted", body) for r in [MANAGER_EMAIL, ADMIN_EMAIL]]
+    out += [notify_n8n("shortlisted", i, query=query) for i in ids]
+    return "\n".join(out)
 
 def history(cid):
     if not cid:
@@ -242,6 +257,9 @@ def schedule(cid, when, place):
     internal = f"{body}\n\n{AI_NOTE}\n\n{summary_text(cid)}"  # never sent to the candidate
     out = [send(email, f"Interview: {name}", body)] if email else []
     out += [send(r, f"Interview: {name}", internal) for r in [MANAGER_EMAIL, ADMIN_EMAIL]]
+    start = dt.datetime.strptime(when.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone(dt.timedelta(hours=4)))
+    out.append(notify_n8n("meeting", cid, start=start.isoformat(),
+                          end=(start + dt.timedelta(minutes=30)).isoformat(), place=place))
     return "\n".join(out)
 
 def dashboard():
